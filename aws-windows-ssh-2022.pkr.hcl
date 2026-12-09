@@ -38,6 +38,15 @@ variable "source_ami_name" {
   default = "Windows_Server-2022-English-Full-Base-*"
 }
 
+# Optional value of the base AMI's Purpose tag. Set it to encrypted-base-ami
+# with source_ami_owner = "self", so only the copies made by refresh-base-ami.yml
+# match: an image that only has a matching name is never chosen. The CI role
+# can't set the Purpose tag. The default (empty) adds no tag filter.
+variable "source_ami_purpose" {
+  type    = string
+  default = ""
+}
+
 # Optional instance profile for the build instance, for debugging a failed build
 # with SSM Session Manager (see "Debugging a failed build" in README.md). The
 # default (empty) launches the build instance without one; CI doesn't set it.
@@ -54,12 +63,14 @@ variable "workflow_run_id" {
 locals { timestamp = regex_replace(timestamp(), "[- TZ:]", "") }
 
 data "amazon-ami" "aws-windows-ssh" {
-  filters = {
+  filters = merge({
     name                = var.source_ami_name
     root-device-type    = "ebs"
     state               = "available"
     virtualization-type = "hvm"
-  }
+    },
+    { for k, v in { "tag:Purpose" = var.source_ami_purpose } : k => v if v != "" }
+  )
   most_recent = true
   owners      = [var.source_ami_owner]
 }

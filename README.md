@@ -63,14 +63,17 @@ Encryption can make AMI creation much slower. The Windows base AMI published by 
 
 To avoid the full copy, build from an **encrypted copy** of the AWS base AMI in your own account. The build volume then shares snapshot history with that copy, so the AMI's snapshot only contains the build's changes.
 
-The template's `source_ami_owner` and `source_ami_name` variables choose the base AMI. By default they use Amazon's AMI. To use an encrypted copy:
+The template's `source_ami_owner`, `source_ami_name`, and `source_ami_purpose` variables choose the base AMI. By default they use Amazon's AMI. To use an encrypted copy:
 
 ```bash
 packer build \
   -var "source_ami_owner=self" \
   -var "source_ami_name=encrypted-Windows_Server-2022-English-Full-Base-*" \
+  -var "source_ami_purpose=encrypted-base-ami" \
   aws-windows-ssh-2022.pkr.hcl
 ```
+
+`source_ami_purpose` adds a `Purpose` tag filter, so only a copy tagged `Purpose=encrypted-base-ami` matches, never an image that only has a matching name. In the CI account this matters: the CI role can create images with any name, but it can't set the `Purpose` tag.
 
 For Windows Server 2025, use `encrypted-Windows_Server-2025-English-Full-Base-*` and `aws-windows-ssh-2025.pkr.hcl`.
 
@@ -79,7 +82,8 @@ CI does this. The [`refresh-base-ami.yml`](.github/workflows/refresh-base-ami.ym
 ```bash
 aws ec2 copy-image --encrypted \
   --source-region us-east-1 --source-image-id <amazon-ami-id> \
-  --name "encrypted-<amazon-ami-name>"
+  --name "encrypted-<amazon-ami-name>" \
+  --tag-specifications "ResourceType=image,Tags=[{Key=Purpose,Value=encrypted-base-ami}]"
 ```
 
 For builds from Amazon's unencrypted AMI, Packer's default wait for an AMI is 30 minutes (120 checks, 15 seconds apart), which isn't enough. The template raises it with an `aws_polling` block (120 checks, 30 seconds apart, up to 60 minutes). This only extends the timeout; it doesn't slow down builds that finish sooner.
