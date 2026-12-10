@@ -54,6 +54,23 @@
       "Condition": {
         "StringLike": {
           "aws:RequestTag/WorkflowRunId": "?*"
+        },
+        "StringEquals": {
+          "ec2:InstanceType": [
+            "c8i.xlarge",
+            "c8a.xlarge",
+            "c7i.xlarge",
+            "c7a.xlarge",
+            "c6i.xlarge",
+            "c6a.xlarge",
+            "m8i.xlarge",
+            "m8a.xlarge",
+            "m7i.xlarge",
+            "m7a.xlarge",
+            "m6i.xlarge",
+            "m6a.xlarge",
+            "m7i-flex.large"
+          ]
         }
       }
     },
@@ -125,7 +142,12 @@
       "Sid": "CreateImageOutput",
       "Effect": "Allow",
       "Action": "ec2:CreateImage",
-      "Resource": "arn:aws:ec2:*::image/*"
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/WorkflowRunId": "?*"
+        }
+      }
     },
     {
       "Sid": "CreateImageNewSnapshotsOnly",
@@ -200,6 +222,21 @@
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
       "Resource": "arn:aws:ec2:*:*:spot-instances-request/*"
+    },
+    {
+      "Sid": "DenyBaseImageTagKeys",
+      "Effect": "Deny",
+      "Action": "ec2:CreateTags",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "Purpose",
+            "SourceAmiId",
+            "SourceAmiName"
+          ]
+        }
+      }
     }
   ]
 }

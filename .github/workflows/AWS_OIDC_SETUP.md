@@ -43,13 +43,25 @@ workflow-created resource carries:
   No statement allows `snapshot/*` for `RunInstances`, so a launch can't add a
   volume from an existing snapshot. The AMI's own root snapshot isn't
   evaluated, so normal launches still work.
+- **`RunInstances`** only launches the instance types that the Packer spot
+  fleet and the CI test use (an `ec2:InstanceType` condition), which limits
+  what a pull request branch can spend. When you change `spot_instance_types`
+  in the templates or `TEST_INSTANCE_TYPE` in `build-and-test-ami.yml`, update
+  the `LaunchTaggedInstances` statement too, or launches fail with
+  `UnauthorizedOperation`.
 - **`CreateImage`** only works on workflow-tagged instances, and only for
   snapshots that don't exist yet (`ec2:SnapshotTime` is null), so an image
   can't pull in an existing snapshot through an extra block device mapping.
+  The new image must be tagged `WorkflowRunId` at creation (Packer passes its
+  `run_tags` to `CreateImage`), so the orphan cleanup can always find it.
 - **`CreateTags`** is only allowed while creating a resource, on resources that
   already have a `WorkflowRunId` tag, or on spot instance requests (which Packer
   tags after launch). The role can't add `WorkflowRunId` to an existing
   resource to bring it into scope.
+- **`Purpose`, `SourceAmiId`, and `SourceAmiName`** tags are denied in every
+  `CreateTags` call, including tags set at creation, so the role can't make an
+  image look like an encrypted base AMI (see
+  [Encrypted Base AMI Refresh Role](#6-encrypted-base-ami-refresh-role)).
 - No volume create/attach, snapshot attribute, or KMS permissions are granted.
   Encryption uses the `aws/ebs` key, whose key policy already allows EC2 to use
   it on the role's behalf.
@@ -186,7 +198,9 @@ as a base image, and launch it with its own key. The refresh role:
   ([`iam/base-ami-refresh-policy.json`](../../iam/base-ami-refresh-policy.json))
 
 The CI role can launch `Purpose=encrypted-base-ami` images but can't copy
-images or add that tag to an existing image.
+images or set that tag on any image, new or existing. The CI role can still
+create an image with an `encrypted-...` name, so the build selects its base
+image by the `Purpose` tag as well as by name (`source_ami_purpose`).
 
 Replace `YOUR_ACCOUNT_ID` and `YOUR_GITHUB_ORG` in the trust policy (for
 example, with `sed` into a new file), then:

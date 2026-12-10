@@ -111,6 +111,9 @@ jobs:
           PKR_VAR_workflow_run_id: ${{ github.run_id }}
           PKR_VAR_source_ami_owner: self
           PKR_VAR_source_ami_name: encrypted-${{ env.SOURCE_AMI_NAME }}
+          # Match only the copies made by refresh-base-ami.yml: the CI role can
+          # create images with any name, but can't set the Purpose tag
+          PKR_VAR_source_ami_purpose: encrypted-base-ami
         run: |
           packer build -var "enable_fast_launch=false" "./${TEMPLATE}"
           AMI_ID=$(jq -r '.builds[-1].artifact_id' packer-manifest.json | cut -d: -f2)
