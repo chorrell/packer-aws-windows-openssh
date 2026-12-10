@@ -157,6 +157,10 @@ jobs:
 
       - name: Generate SSH Key Pair
         run: |
+          # RSA, not Ed25519 or ECDSA: the AMI reads the key from instance
+          # metadata, so it must be an EC2 key pair. EC2 doesn't support ECDSA
+          # key pairs, and AWS documents Ed25519 as unsupported for Windows
+          # instances. OpenSSH signs with rsa-sha2-256/512, not SHA-1 ssh-rsa.
           ssh-keygen -t rsa -b 4096 -f test-key -N "" -C "github-actions-test"
           chmod 600 test-key
 
