@@ -78,17 +78,24 @@ jobs:
           is_orphan() {
             local run_id="$1" created="$2" status age_hours
             # Local builds tag WorkflowRunId="" and must never be deleted
-            [[ "${run_id}" =~ ^[0-9]+$ ]] || return 1
-            if [ -z "${RUN_STATUS[$run_id]+set}" ]; then
-              # gh prints the error body on stdout for a 404, so only trust
-              # the output when the call succeeds
-              if status=$(gh api "repos/${REPO}/actions/runs/${run_id}" --jq .status 2>/dev/null); then
-                RUN_STATUS[$run_id]="${status}"
-              else
-                RUN_STATUS[$run_id]="unknown"
+            [ -n "${run_id}" ] || return 1
+            if [[ ! "${run_id}" =~ ^[0-9]+$ ]]; then
+              # CI always tags a numeric github.run_id. Any other value has no
+              # run to look up, so treat it like a run that can't be found
+              # (deleted by age) instead of skipping it forever.
+              status="unknown"
+            else
+              if [ -z "${RUN_STATUS[$run_id]+set}" ]; then
+                # gh prints the error body on stdout for a 404, so only trust
+                # the output when the call succeeds
+                if status=$(gh api "repos/${REPO}/actions/runs/${run_id}" --jq .status 2>/dev/null); then
+                  RUN_STATUS[$run_id]="${status}"
+                else
+                  RUN_STATUS[$run_id]="unknown"
+                fi
               fi
+              status="${RUN_STATUS[$run_id]}"
             fi
-            status="${RUN_STATUS[$run_id]}"
             [ "${status}" = "completed" ] && return 0
             [ "${status}" != "unknown" ] && return 1
             # Run not found: fall back to resource age, well beyond the 6h job limit
@@ -98,37 +105,51 @@ jobs:
           }
 
           # Print "|"-separated rows from a JSON array of arrays. A non-whitespace
-          # separator keeps empty fields (e.g. WorkflowRunId="") in place.
+          # separator keeps empty fields (e.g. WorkflowRunId="") in place. The
+          # WorkflowRunId tag is always the last column, so a "|" inside a tag
+          # value stays in that field instead of shifting the others.
           rows() {
             jq -r '.[] | map(if . == null then "None" else tostring end) | join("|")'
           }
 
+          # Runs a deleting command (or prints it in a dry run). A failure is
+          # counted rather than stopping the job, so one resource that can't be
+          # deleted doesn't block the rest; the job fails at the end instead.
+          # ACT_OK tells the caller whether this command succeeded.
+          FAILURES=0
           act() {
+            ACT_OK=true
             if [ "${DRY_RUN}" = "true" ]; then
               echo "  [dry-run] $*"
-            else
-              "$@" || echo "  ⚠️ failed: $*"
+            elif ! "$@"; then
+              echo "::error::Failed: $*"
+              FAILURES=$((FAILURES + 1))
+              ACT_OK=false
             fi
           }
 
           # Instances (terminate first so security groups and volumes are released)
-          ORPHAN_INSTANCES=()
-          while IFS='|' read -r id run_id created; do
+          # One at a time: TerminateInstances fails the whole request if any
+          # instance has termination protection, which this role can't remove
+          TERMINATED=()
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             if is_orphan "${run_id}" "${created}"; then
               echo "Instance ${id} (run ${run_id})"
-              ORPHAN_INSTANCES+=("${id}")
+              act aws ec2 terminate-instances --region "${REGION}" --instance-ids "${id}"
+              if [ "${ACT_OK}" = "true" ]; then
+                TERMINATED+=("${id}")
+              fi
             fi
           done < <(aws ec2 describe-instances --region "${REGION}" \
             --filters "Name=tag-key,Values=WorkflowRunId" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
-            --query "Reservations[].Instances[].[InstanceId, ${TAG_QUERY}, LaunchTime]" --output json | rows)
-          if [ "${#ORPHAN_INSTANCES[@]}" -gt 0 ]; then
-            act aws ec2 terminate-instances --region "${REGION}" --instance-ids "${ORPHAN_INSTANCES[@]}"
-            act aws ec2 wait instance-terminated --region "${REGION}" --instance-ids "${ORPHAN_INSTANCES[@]}"
+            --query "Reservations[].Instances[].[InstanceId, LaunchTime, ${TAG_QUERY}]" --output json | rows)
+          if [ "${#TERMINATED[@]}" -gt 0 ]; then
+            act aws ec2 wait instance-terminated --region "${REGION}" --instance-ids "${TERMINATED[@]}"
           fi
 
           # AMIs and their snapshots
-          while IFS='|' read -r id run_id created; do
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             is_orphan "${run_id}" "${created}" || continue
             echo "AMI ${id} (run ${run_id})"
@@ -140,27 +161,27 @@ jobs:
             done
           done < <(aws ec2 describe-images --region "${REGION}" --owners self \
             --filters "Name=tag-key,Values=WorkflowRunId" \
-            --query "Images[].[ImageId, ${TAG_QUERY}, CreationDate]" --output json | rows)
+            --query "Images[].[ImageId, CreationDate, ${TAG_QUERY}]" --output json | rows)
 
           # Remaining tagged snapshots (e.g. from an AMI that was already deregistered)
-          while IFS='|' read -r id run_id created; do
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             is_orphan "${run_id}" "${created}" || continue
             echo "Snapshot ${id} (run ${run_id})"
             act aws ec2 delete-snapshot --region "${REGION}" --snapshot-id "${id}"
           done < <(aws ec2 describe-snapshots --region "${REGION}" --owner-ids self \
             --filters "Name=tag-key,Values=WorkflowRunId" \
-            --query "Snapshots[].[SnapshotId, ${TAG_QUERY}, StartTime]" --output json | rows)
+            --query "Snapshots[].[SnapshotId, StartTime, ${TAG_QUERY}]" --output json | rows)
 
           # Detached volumes
-          while IFS='|' read -r id run_id created; do
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             is_orphan "${run_id}" "${created}" || continue
             echo "Volume ${id} (run ${run_id})"
             act aws ec2 delete-volume --region "${REGION}" --volume-id "${id}"
           done < <(aws ec2 describe-volumes --region "${REGION}" \
             --filters "Name=tag-key,Values=WorkflowRunId" "Name=status,Values=available" \
-            --query "Volumes[].[VolumeId, ${TAG_QUERY}, CreateTime]" --output json | rows)
+            --query "Volumes[].[VolumeId, CreateTime, ${TAG_QUERY}]" --output json | rows)
 
           # Security groups (no creation time, so only deleted for completed runs)
           while IFS='|' read -r id run_id; do
@@ -173,26 +194,33 @@ jobs:
             --query "SecurityGroups[].[GroupId, ${TAG_QUERY}]" --output json | rows)
 
           # Launch templates (Packer's spot fleet templates)
-          while IFS='|' read -r id run_id created; do
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             is_orphan "${run_id}" "${created}" || continue
             echo "Launch template ${id} (run ${run_id})"
             act aws ec2 delete-launch-template --region "${REGION}" --launch-template-id "${id}"
           done < <(aws ec2 describe-launch-templates --region "${REGION}" \
             --filters "Name=tag-key,Values=WorkflowRunId" \
-            --query "LaunchTemplates[].[LaunchTemplateId, ${TAG_QUERY}, CreateTime]" --output json | rows)
+            --query "LaunchTemplates[].[LaunchTemplateId, CreateTime, ${TAG_QUERY}]" --output json | rows)
 
           # Key pairs
-          while IFS='|' read -r id run_id created; do
+          while IFS='|' read -r id created run_id; do
             [ -n "${id}" ] || continue
             is_orphan "${run_id}" "${created}" || continue
             echo "Key pair ${id} (run ${run_id})"
             act aws ec2 delete-key-pair --region "${REGION}" --key-name "${id}"
           done < <(aws ec2 describe-key-pairs --region "${REGION}" \
             --filters "Name=tag-key,Values=WorkflowRunId" \
-            --query "KeyPairs[].[KeyName, ${TAG_QUERY}, CreateTime]" --output json | rows)
+            --query "KeyPairs[].[KeyName, CreateTime, ${TAG_QUERY}]" --output json | rows)
 
           echo "Done (dry run: ${DRY_RUN})"
+          if [ "${FAILURES}" -gt 0 ]; then
+            # Fails the job, so the alert job opens an issue. An instance with
+            # termination protection needs it turned off by hand, since this
+            # role has no ec2:ModifyInstanceAttribute.
+            echo "::error::${FAILURES} cleanup action(s) failed; see the errors above. Remove those resources by hand."
+            exit 1
+          fi
 
   alert:
     needs: [keepalive, cleanup]
