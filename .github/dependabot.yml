@@ -1,7 +1,8 @@
 version: 2
 
 # GitHub Actions and pre-commit hooks arrive as one monthly PR, which
-# dependabot-automerge.yml merges when every update is minor or patch.
+# you merge. This repository has no auto-merge, because the AMI build skips
+# Dependabot PRs, and a merge with GITHUB_TOKEN does not start the build on main.
 multi-ecosystem-groups:
   tooling:
     schedule:
